@@ -2190,11 +2190,17 @@ fi
 # ==============================================================================
 # [7/10] 安装/更新 Sing-box 核心
 # ==============================================================================
-echo -e "\n${YELLOW}[7/10] 安装/校验 Sing-box 核心程序...${PLAIN}"
-if [[ ! -x "$INSTALL_PATH" ]]; then
-  update_core
+echo -e "\n${YELLOW}[7/10] 安装/更新 Sing-box 核心程序...${PLAIN}"
+# 每次重装都尝试升级到官方最新版(update_core内部下载失败会return,不破坏旧二进制)
+if ! update_core; then
+  if [[ -x "$INSTALL_PATH" ]]; then
+    warn "Sing-box 最新版更新失败,沿用现有版本继续部署"
+  else
+    err "Sing-box 未安装且下载失败,无法继续"
+    exit 1
+  fi
 else
-  ok "Sing-box 核心已存在 ($($INSTALL_PATH version 2>/dev/null | head -n1 || echo '已就绪'))"
+  ok "Sing-box 核心已就绪 ($($INSTALL_PATH version 2>/dev/null | head -n1 || echo 'latest'))"
 fi
 
 if [[ "$ENABLE_SNELL" -eq 1 ]]; then
@@ -2944,16 +2950,24 @@ if [[ "$ARGO_MODE" == "fixed" || "$ARGO_MODE" == "quick" ]]; then
   info "正在配置 Cloudflare Argo 隧道 (模式: ${ARGO_MODE}, 协议: ${ARGO_PROTOCOL})..."
   local_arch="$(_arch_norm)"
 
-  # 校验当前已有二进制是否完整可用，若损坏则强制清理重新下载
-  if ! /usr/local/bin/cloudflared --version >/dev/null 2>&1; then
-    info "正在下载 cloudflared 核心守护程序..."
-    rm -f /usr/local/bin/cloudflared 2>/dev/null || true
+  # 每次重装都拉取最新版覆盖(下载失败时保留旧二进制兜底)
+  if true; then
+    info "正在下载/更新 cloudflared 核心守护程序到最新版..."
     CF_URL="https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${local_arch}"
-    curl -fsSL --connect-timeout 8 -m 60 "$CF_URL" -o /usr/local/bin/cloudflared 2>/dev/null || \
-    curl -fsSL --connect-timeout 8 -m 60 "https://mirror.ghproxy.com/$CF_URL" -o /usr/local/bin/cloudflared 2>/dev/null || \
-    curl -fsSL --connect-timeout 8 -m 60 "https://ghproxy.net/$CF_URL" -o /usr/local/bin/cloudflared 2>/dev/null || \
-    wget -q -T 30 -O /usr/local/bin/cloudflared "$CF_URL" || true
-    chmod +x /usr/local/bin/cloudflared >/dev/null 2>&1 || true
+    CF_TMP="/tmp/cloudflared-new-${local_arch}"
+    rm -f "$CF_TMP" 2>/dev/null || true
+    curl -fsSL --connect-timeout 8 -m 60 "$CF_URL" -o "$CF_TMP" 2>/dev/null || \
+    curl -fsSL --connect-timeout 8 -m 60 "https://mirror.ghproxy.com/$CF_URL" -o "$CF_TMP" 2>/dev/null || \
+    curl -fsSL --connect-timeout 8 -m 60 "https://ghproxy.net/$CF_URL" -o "$CF_TMP" 2>/dev/null || \
+    wget -q -T 30 -O "$CF_TMP" "$CF_URL" || true
+    # 校验新二进制可用才覆盖;失败则保留原版兜底
+    if [[ -s "$CF_TMP" ]] && chmod +x "$CF_TMP" 2>/dev/null && "$CF_TMP" --version >/dev/null 2>&1; then
+      mv -f "$CF_TMP" /usr/local/bin/cloudflared
+      ok "cloudflared 已更新: $("/usr/local/bin/cloudflared" --version 2>/dev/null | head -n1)"
+    else
+      warn "cloudflared 新版下载/校验失败,保留现有版本"
+      rm -f "$CF_TMP" 2>/dev/null || true
+    fi
   fi
 
   if ! /usr/local/bin/cloudflared --version >/dev/null 2>&1; then
