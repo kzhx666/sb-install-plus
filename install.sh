@@ -2744,11 +2744,15 @@ MODE="${SB_OUT_MODE:-ipv4}"
 # 无论开启与否，先清理旧链以保证幂等与规则刷新
 if command -v iptables >/dev/null 2>&1; then
   iptables -t nat -D PREROUTING -p udp -j SB_HOP >/dev/null 2>&1 || true
+  iptables -t nat -D PREROUTING -j SB_HOP >/dev/null 2>&1 || true
   iptables -t nat -F SB_HOP >/dev/null 2>&1 || true
+  iptables -t nat -X SB_HOP >/dev/null 2>&1 || true
 fi
 if command -v ip6tables >/dev/null 2>&1; then
   ip6tables -t nat -D PREROUTING -p udp -j SB_HOP6 >/dev/null 2>&1 || true
+  ip6tables -t nat -D PREROUTING -j SB_HOP6 >/dev/null 2>&1 || true
   ip6tables -t nat -F SB_HOP6 >/dev/null 2>&1 || true
+  ip6tables -t nat -X SB_HOP6 >/dev/null 2>&1 || true
 fi
 
 [[ -z "$HOP" ]] && exit 0
