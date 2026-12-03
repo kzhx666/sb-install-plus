@@ -1935,12 +1935,32 @@ EOF
         --fullchain-file "$CERT_PATH" --key-file "$KEY_PATH" >/dev/null 2>&1 || true
     fi
 
-    if [[ ! -s "$CERT_PATH" ]]; then
-      warn "ACME 证书签发未成功（请检查域名解析或 Token 权限），自动降级为自签证书确保节点可用"
+    # 检测证书是否真正签发成功(必须含申请的域名且是有效x509),不能只看文件存在——
+    # acme.sh install-cert失败时旧自签证书还在,会导致误判成功但客户端证书校验失败
+    _CERT_OK=0
+    if [[ -s "$CERT_PATH" ]] && openssl x509 -in "$CERT_PATH" -noout >/dev/null 2>&1; then
+      # 检查SAN或CN是否包含域名
+      if openssl x509 -in "$CERT_PATH" -noout -text 2>/dev/null | grep -q "$DOMAIN"; then
+        _CERT_OK=1
+      fi
+    fi
+    if [[ "$_CERT_OK" -ne 1 ]]; then
+      warn "ACME 证书签发未成功（证书缺失或域名不匹配），自动降级为自签证书(链接将开启跳过证书校验)确保节点可用"
       CERT_INSECURE=1
       SNI_HOST="www.bing.com"
+      cat > /tmp/sb_self_ssl.cnf <<EOF2
+[req]
+distinguished_name=req_dn
+x509_extensions=v3_req
+prompt=no
+[req_dn]
+CN=${SNI_HOST}
+[v3_req]
+subjectAltName=DNS:${SNI_HOST}
+EOF2
       openssl req -new -x509 -days 3650 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
-        -keyout "$KEY_PATH" -out "$CERT_PATH" -subj "/CN=${SNI_HOST}" >/dev/null 2>&1 || true
+        -keyout "$KEY_PATH" -out "$CERT_PATH" -config /tmp/sb_self_ssl.cnf >/dev/null 2>&1 || true
+      rm -f /tmp/sb_self_ssl.cnf
     else
       ok "ACME 域名证书申请成功！(${DOMAIN})"
     fi
