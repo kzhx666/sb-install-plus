@@ -2838,6 +2838,19 @@ chmod +x "$ARGO_WATCH_SCRIPT"
 # 路径匹配 -> VLESS-WS(10087) / Trojan-WS(10088); 保留 HTTP 头(含 Sec-WebSocket-Protocol=0-RTT)
 # ==============================================================================
 if [[ "$ARGO_MODE" == "fixed" || "$ARGO_MODE" == "quick" ]]; then
+  # 动态定位python3(OpenWrt/Alpine路径各异,不能写死/usr/bin/python3)
+  _PY_BIN="$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)"
+  if [[ -z "$_PY_BIN" ]]; then
+    info "未检测到 Python,正在安装(Argo分流守护依赖)..."
+    if command -v apk >/dev/null 2>&1; then
+      apk add --no-cache python3 >/dev/null 2>&1 || true
+    elif command -v opkg >/dev/null 2>&1; then
+      opkg update >/dev/null 2>&1; opkg install python3 >/dev/null 2>&1 || true
+    elif command -v apt-get >/dev/null 2>&1; then
+      apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq python3 >/dev/null 2>&1 || true
+    fi
+    _PY_BIN="$(command -v python3 2>/dev/null || command -v python 2>/dev/null || echo '/usr/bin/python3')"
+  fi
   _RP="${ARGO_ROUTER_PORT:-$ARGO_PORT}"
   _VP="${ARGO_VLESS_PORT:-$((ARGO_PORT+1))}"
   _TP="${ARGO_TROJAN_PORT:-$((ARGO_PORT+2))}"
@@ -2917,7 +2930,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/python3 "$ARGO_ROUTER_SCRIPT" $_RP $_VP $_TP $_VPATH $_TPATH
+ExecStart=$_PY_BIN "$ARGO_ROUTER_SCRIPT" $_RP $_VP $_TP $_VPATH $_TPATH
 Restart=on-failure
 RestartSec=3s
 
@@ -2932,7 +2945,7 @@ EOF
     cat > /etc/init.d/sb-argo-router <<EOF
 #!/sbin/openrc-run
 name="sb-argo-router"
-command="/usr/bin/python3"
+command="$_PY_BIN"
 command_args="$ARGO_ROUTER_SCRIPT $_RP $_VP $_TP $_VPATH $_TPATH"
 command_background=true
 pidfile="/run/sb-argo-router.pid"
