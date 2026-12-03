@@ -2328,7 +2328,7 @@ fi
 
 if [[ "$ENABLE_HY2" -eq 1 ]]; then
   INBOUNDS_JSON="$(echo "$INBOUNDS_JSON" | jq --arg pwd "$HY2_PASS" --arg cert "$CERT_PATH" --arg key "$KEY_PATH" \
-    --arg masq "https://${SNI_HOST}" --argjson p4 "$P_HY2_V4" --argjson p6 "$P_HY2_V6" --arg mode "$OUT_MODE" --arg bwup "$HY2_BW_UP" --arg bwdown "$HY2_BW_DOWN" '
+    --arg masq "https://${SNI_HOST}" --argjson p4 "$P_HY2_V4" --argjson p6 "$P_HY2_V6" --arg mode "$OUT_MODE" --argjson bwup "$HY2_BW_UP" --argjson bwdown "$HY2_BW_DOWN" '
     if $mode == "both" then
       . + [
         {
@@ -2337,7 +2337,7 @@ if [[ "$ENABLE_HY2" -eq 1 ]]; then
           "listen": "0.0.0.0",
           "listen_port": $p4,
           "users": [{ "password": $pwd }],
-          "ignore_client_bandwidth": false, "bandwidth": { "up": $bwup, "down": $bwdown },
+          "up_mbps": $bwup, "down_mbps": $bwdown,
           "masquerade": $masq,
           "tls": { "enabled": true, "alpn": ["h3"], "certificate_path": $cert, "key_path": $key }
         },
@@ -2347,7 +2347,7 @@ if [[ "$ENABLE_HY2" -eq 1 ]]; then
           "listen": "::",
           "listen_port": $p6,
           "users": [{ "password": $pwd }],
-          "ignore_client_bandwidth": false, "bandwidth": { "up": $bwup, "down": $bwdown },
+          "up_mbps": $bwup, "down_mbps": $bwdown,
           "masquerade": $masq,
           "tls": { "enabled": true, "alpn": ["h3"], "certificate_path": $cert, "key_path": $key }
         }
@@ -2360,7 +2360,7 @@ if [[ "$ENABLE_HY2" -eq 1 ]]; then
           "listen": (if $mode == "ipv6" then "::" else "0.0.0.0" end),
           "listen_port": $p4,
           "users": [{ "password": $pwd }],
-          "ignore_client_bandwidth": false, "bandwidth": { "up": $bwup, "down": $bwdown },
+          "up_mbps": $bwup, "down_mbps": $bwdown,
           "masquerade": $masq,
           "tls": { "enabled": true, "alpn": ["h3"], "certificate_path": $cert, "key_path": $key }
         }
