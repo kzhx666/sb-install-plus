@@ -29,6 +29,8 @@ MIHOMO_FILE="/etc/sing-box/mihomo_proxies.yaml"
 HOP_SCRIPT="/usr/local/bin/sb-hop.sh"
 CHECK_SCRIPT="/usr/local/bin/sb-selfcheck.sh"
 ARGO_WATCH_SCRIPT="/usr/local/bin/sb-argo-watch.sh"
+ARGO_ROUTER_SCRIPT="/usr/local/bin/sb-argo-router.py"
+ARGO_ROUTER_LOG="/var/log/sb-argo-router.log"
 ARGO_LOG_FILE="/var/log/cloudflared-argo.log"
 PENDING_PUSH_FILE="/etc/sing-box/.pending_push"
 
@@ -656,6 +658,14 @@ do_uninstall(){
   fi
 
   # 清除所有二进制、脚本与快捷方式
+  # 停止并移除 Argo 分流守护进程 (0-RTT 双协议)
+  systemctl stop sb-argo-router >/dev/null 2>&1 || true
+  systemctl disable sb-argo-router >/dev/null 2>&1 || true
+  rc-service sb-argo-router stop >/dev/null 2>&1 || true
+  rc-update del sb-argo-router default >/dev/null 2>&1 || true
+  pkill -9 -f "sb-argo-router.py" >/dev/null 2>&1 || true
+  rm -f /etc/systemd/system/sb-argo-router.service /etc/init.d/sb-argo-router >/dev/null 2>&1 || true
+  rm -f "$ARGO_ROUTER_SCRIPT" "$ARGO_ROUTER_LOG" >/dev/null 2>&1 || true
   rm -f "$HOP_SCRIPT" "$CHECK_SCRIPT" "$ARGO_WATCH_SCRIPT" "$SHORTCUT_BIN" "$INSTALL_PATH" /usr/local/bin/cloudflared /usr/bin/cloudflared /usr/bin/sing-box >/dev/null 2>&1 || true
   
   # 清除配置、证书、状态、日志及临时文件
@@ -807,7 +817,13 @@ done
 
 ARGO_NODE_LINK=""
 if [[ -n "${SB_ARGO_DOMAIN:-}" ]]; then
-  ARGO_NODE_LINK="vless://${SB_UUID}@${SB_ARGO_DOMAIN}:443?encryption=none&security=tls&sni=${SB_ARGO_DOMAIN}&fp=chrome&type=ws&host=${SB_ARGO_DOMAIN}&path=${ARGO_WS_PATH_ENC}#Argo"
+  _ARGO_VPATH="${ARGO_WS_PATH:-/argo}"
+  _ARGO_TPATH="${SB_ARGO_TROJAN_PATH:-/trojan}"
+  [[ "$_ARGO_TPATH" != /* ]] && _ARGO_TPATH="/$_ARGO_TPATH"
+  _ARGO_TPATH_ENC="$(urlencode_path "$_ARGO_TPATH")"
+  ARGO_VLESS_LINK="vless://${SB_UUID}@${SB_ARGO_DOMAIN}:443?encryption=none&security=tls&sni=${SB_ARGO_DOMAIN}&fp=chrome&type=ws&host=${SB_ARGO_DOMAIN}&path=${ARGO_WS_PATH_ENC}&ed=2048#Argo-VLESS"
+  ARGO_TROJAN_LINK="trojan://${SB_UUID}@${SB_ARGO_DOMAIN}:443?security=tls&sni=${SB_ARGO_DOMAIN}&fp=chrome&type=ws&host=${SB_ARGO_DOMAIN}&path=${_ARGO_TPATH_ENC}&ed=2048#Argo-Trojan"
+  ARGO_NODE_LINK="${ARGO_VLESS_LINK}"$'\n'"${ARGO_TROJAN_LINK}"
 fi
 
 # 独立函数：推送到节点管理平台 (cf-node-manager-plus)
@@ -949,7 +965,7 @@ push_to_manager() {
 
   # 1. 若启用了 Argo 隧道，先推送 Argo 节点 (独立订阅源，默认开启优选)
   if [[ -n "$ARGO_NODE_LINK" ]]; then
-    echo -e ">>> [1/2] 正在推送 Argo 隧道节点 (VLESS+WS) -> 订阅源: [${GREEN}${TAG_ARGO}${PLAIN}] (默认开启优选)..."
+    echo -e ">>> [1/2] 正在推送 Argo 隧道节点 (VLESS+Trojan WS 0-RTT) -> 订阅源: [${GREEN}${TAG_ARGO}${PLAIN}] (默认开启优选)..."
     PAYLOAD_A="$(jq -n \
       --arg tag "$TAG_ARGO" \
       --arg nodes "$ARGO_NODE_LINK" \
@@ -1102,10 +1118,15 @@ for i in "${!HOSTS[@]}"; do
   fi
 done
 
-# Argo 隧道节点放最后 (VLESS+WS)
+# Argo 隧道节点放最后 (VLESS+Trojan WS 0-RTT)
 if [[ -n "${SB_ARGO_DOMAIN:-}" ]]; then
-  LINK_ARGO="vless://${SB_UUID}@${SB_ARGO_DOMAIN}:443?encryption=none&security=tls&sni=${SB_ARGO_DOMAIN}&fp=chrome&type=ws&host=${SB_ARGO_DOMAIN}&path=${ARGO_WS_PATH_ENC}#Argo"
+  _ARGO_TPATH="${SB_ARGO_TROJAN_PATH:-/trojan}"
+  [[ "$_ARGO_TPATH" != /* ]] && _ARGO_TPATH="/$_ARGO_TPATH"
+  _ARGO_TPATH_ENC="$(urlencode_path "$_ARGO_TPATH")"
+  LINK_ARGO="vless://${SB_UUID}@${SB_ARGO_DOMAIN}:443?encryption=none&security=tls&sni=${SB_ARGO_DOMAIN}&fp=chrome&type=ws&host=${SB_ARGO_DOMAIN}&path=${ARGO_WS_PATH_ENC}&ed=2048#Argo-VLESS"
   echo -e "${GREEN}${LINK_ARGO}${PLAIN}"
+  LINK_ARGO_TROJAN="trojan://${SB_UUID}@${SB_ARGO_DOMAIN}:443?security=tls&sni=${SB_ARGO_DOMAIN}&fp=chrome&type=ws&host=${SB_ARGO_DOMAIN}&path=${_ARGO_TPATH_ENC}&ed=2048#Argo-Trojan"
+  echo -e "${GREEN}${LINK_ARGO_TROJAN}${PLAIN}"
 fi
 
 # 生成并打印 Mihomo Proxies YAML
@@ -1212,23 +1233,43 @@ YAML
     fi
   done
 
-  # Argo 放在最后 (VLESS+WS)
-  if [[ -n "${SB_ARGO_DOMAIN:-}" ]]; then
+  # Argo 放在最后 (VLESS+Trojan WS 0-RTT)
+  if [[ -n "$SB_ARGO_DOMAIN" ]]; then
+    _YAML_TPATH="$SB_ARGO_TROJAN_PATH"
+    [[ "$_YAML_TPATH" != /* ]] && _YAML_TPATH="/$_YAML_TPATH"
     cat <<YAML
-  - name: "Argo"
+  - name: "Argo-VLESS"
     type: vless
-    server: "${SB_ARGO_DOMAIN}"
+    server: "$SB_ARGO_DOMAIN"
     port: 443
-    uuid: "${SB_UUID}"
+    uuid: "$SB_UUID"
     udp: true
     tls: true
-    servername: "${SB_ARGO_DOMAIN}"
+    servername: "$SB_ARGO_DOMAIN"
     client-fingerprint: chrome
     network: ws
     ws-opts:
-      path: "${ARGO_WS_PATH}"
+      path: "$ARGO_WS_PATH"
+      max-early-data: 2048
+      early-data-header-name: Sec-WebSocket-Protocol
       headers:
-        Host: "${SB_ARGO_DOMAIN}"
+        Host: "$SB_ARGO_DOMAIN"
+  - name: "Argo-Trojan"
+    type: trojan
+    server: "$SB_ARGO_DOMAIN"
+    port: 443
+    password: "$SB_UUID"
+    udp: true
+    tls: true
+    servername: "$SB_ARGO_DOMAIN"
+    client-fingerprint: chrome
+    network: ws
+    ws-opts:
+      path: "$_YAML_TPATH"
+      max-early-data: 2048
+      early-data-header-name: Sec-WebSocket-Protocol
+      headers:
+        Host: "$SB_ARGO_DOMAIN"
 YAML
   fi
 } > "$MIHOMO_FILE"
@@ -2124,8 +2165,15 @@ if [[ "$ARGO_MODE" == "fixed" && -n "${ARGO_TOKEN:-}" && -n "${ARGO_DOMAIN:-}" ]
   if [[ -z "$ARGO_PATH" ]]; then
     ARGO_PATH="/ws-$(openssl rand -hex 4 2>/dev/null || echo "argo")"
   fi
-  [[ "$ARGO_PATH" != /* ]] && ARGO_PATH="/${ARGO_PATH}"
-  ok "Argo 隧道已配置: 模式 [${GREEN}${ARGO_MODE}${PLAIN}] | 协议 [${GREEN}${ARGO_PROTOCOL}${PLAIN}] | 传输 [${GREEN}VLESS+WS${PLAIN}] | 路径 [${GREEN}${ARGO_PATH}${PLAIN}]"
+  [[ "$ARGO_PATH" != /* ]] && ARGO_PATH="/$ARGO_PATH"
+  # 0-RTT 双协议分流: cloudflared 入口保持 ARGO_PORT, VLESS/Trojan 后端各用独立端口
+  ARGO_ROUTER_PORT="${ARGO_PORT}"
+  ARGO_VLESS_PORT=$((ARGO_PORT + 1))
+  ARGO_TROJAN_PORT=$((ARGO_PORT + 2))
+  ARGO_TROJAN_PATH="${SB_ARGO_TROJAN_PATH:-/trojan}"
+  [[ "$ARGO_TROJAN_PATH" != /* ]] && ARGO_TROJAN_PATH="/$ARGO_TROJAN_PATH"
+  ok "Argo 隧道已配置: 模式 [$ARGO_MODE] | 协议 [$ARGO_PROTOCOL] | 传输 [VLESS+Trojan WS 0-RTT 双路分流]"
+  ok "  VLESS-WS 路径 [$ARGO_PATH] | Trojan-WS 路径 [$ARGO_TROJAN_PATH] | 单隧道入口 [$ARGO_ROUTER_PORT]"
 else
   ARGO_MODE="off"
   ARGO_TRANSPORT=""
@@ -2530,24 +2578,43 @@ if [[ "$OUT_MODE" == "both" && ! ( "$ENABLE_WARP" -eq 1 && "$WARP_CFG_READY" -eq
 fi
 
 if [[ "$ARGO_MODE" == "fixed" || "$ARGO_MODE" == "quick" ]]; then
-  INBOUNDS_JSON="$(echo "$INBOUNDS_JSON" | jq --arg uuid "$UUID" --argjson port "$ARGO_PORT" --arg path "${ARGO_PATH:-/argo}" '
+  _ARGO_VP="${ARGO_VLESS_PORT:-$((ARGO_PORT+1))}"
+  _ARGO_TP="${ARGO_TROJAN_PORT:-$((ARGO_PORT+2))}"
+  _ARGO_VPATH="${ARGO_PATH:-/argo}"
+  _ARGO_TPATH="${ARGO_TROJAN_PATH:-/trojan}"
+  INBOUNDS_JSON="$(echo "$INBOUNDS_JSON" | jq --arg uuid "$UUID" --argjson vport "$_ARGO_VP" --argjson tport "$_ARGO_TP" --arg path "$_ARGO_VPATH" --arg tpath "$_ARGO_TPATH" '
     . + [
       {
         "type": "vless",
         "tag": "vless-argo-in",
         "listen": "127.0.0.1",
-        "listen_port": $port,
+        "listen_port": $vport,
         "users": [{ "uuid": $uuid }],
         "transport": {
           "type": "ws",
-          "path": $path
+          "path": $path,
+          "max_early_data": 2048,
+          "early_data_header_name": "Sec-WebSocket-Protocol"
+        }
+      },
+      {
+        "type": "trojan",
+        "tag": "trojan-argo-in",
+        "listen": "127.0.0.1",
+        "listen_port": $tport,
+        "users": [{ "password": $uuid }],
+        "transport": {
+          "type": "ws",
+          "path": $tpath,
+          "max_early_data": 2048,
+          "early_data_header_name": "Sec-WebSocket-Protocol"
         }
       }
     ]
   ')"
   RULES_JSON="$(echo "$RULES_JSON" | jq --arg final "$FINAL_OUT" '
     . + [
-      { "inbound": ["vless-argo-in"], "outbound": $final }
+      { "inbound": ["vless-argo-in", "trojan-argo-in"], "outbound": $final }
     ]
   ')"
 fi
@@ -2751,6 +2818,118 @@ fi
 EOWATCH
 chmod +x "$ARGO_WATCH_SCRIPT"
 
+# ==============================================================================
+# Argo 单隧道双协议分流守护 (0-RTT 全链路): 一条 cloudflared 隧道按 WS 路径分发
+# 路径匹配 -> VLESS-WS(10087) / Trojan-WS(10088); 保留 HTTP 头(含 Sec-WebSocket-Protocol=0-RTT)
+# ==============================================================================
+if [[ "$ARGO_MODE" == "fixed" || "$ARGO_MODE" == "quick" ]]; then
+  _RP="${ARGO_ROUTER_PORT:-$ARGO_PORT}"
+  _VP="${ARGO_VLESS_PORT:-$((ARGO_PORT+1))}"
+  _TP="${ARGO_TROJAN_PORT:-$((ARGO_PORT+2))}"
+  _VPATH="${ARGO_PATH:-/argo}"
+  _TPATH="${ARGO_TROJAN_PATH:-/trojan}"
+  cat > "$ARGO_ROUTER_SCRIPT" <<'PYEOF'
+#!/usr/bin/env python3
+# Argo single-tunnel path router: dispatch WS by path to VLESS / Trojan backends.
+# Forwards the full HTTP head (includes Sec-WebSocket-Protocol early-data header).
+import asyncio, sys
+ROUTER_PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 10086
+VLESS_PORT  = int(sys.argv[2]) if len(sys.argv) > 2 else 10087
+TROJAN_PORT = int(sys.argv[3]) if len(sys.argv) > 3 else 10088
+VLESS_PATH  = sys.argv[4] if len(sys.argv) > 4 else "/argo"
+TROJAN_PATH = sys.argv[5] if len(sys.argv) > 5 else "/trojan"
+
+async def pipe(r, w):
+    try:
+        while True:
+            data = await r.read(65536)
+            if not data:
+                break
+            w.write(data)
+            await w.drain()
+    except (ConnectionError, OSError, asyncio.CancelledError):
+        pass
+    finally:
+        try: w.close()
+        except Exception: pass
+
+async def handle(cr, cw):
+    ur = uw = None
+    try:
+        head = await asyncio.wait_for(cr.readuntil(b"\r\n\r\n"), timeout=15.0)
+        line = head.split(b"\r\n", 1)[0]
+        target = None
+        if TROJAN_PATH.encode() in line:
+            target = TROJAN_PORT
+        elif VLESS_PATH.encode() in line:
+            target = VLESS_PORT
+        if target is None:
+            cw.close()
+            return
+        ur, uw = await asyncio.open_connection("127.0.0.1", target)
+        uw.write(head)
+        await uw.drain()
+        await asyncio.gather(pipe(cr, uw), pipe(ur, cw))
+    except (ConnectionError, OSError, asyncio.IncompleteReadError, asyncio.TimeoutError):
+        pass
+    finally:
+        for w in (uw, cw):
+            try:
+                if w: w.close()
+            except Exception: pass
+
+async def main():
+    srv = await asyncio.start_server(handle, "127.0.0.1", ROUTER_PORT)
+    async with srv:
+        await srv.serve_forever()
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass
+PYEOF
+  chmod +x "$ARGO_ROUTER_SCRIPT"
+
+  #  systemd: 注册 sb-argo-router 服务
+  if has_systemd; then
+    systemctl stop sb-argo-router >/dev/null 2>&1 || true
+    cat > /etc/systemd/system/sb-argo-router.service <<EOF
+[Unit]
+Description=Sing-box Argo Path Router (VLESS+Trojan 0-RTT)
+After=network-online.target sing-box.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 "$ARGO_ROUTER_SCRIPT" $_RP $_VP $_TP $_VPATH $_TPATH
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl enable sb-argo-router >/dev/null 2>&1 || true
+    timeout 15 systemctl restart sb-argo-router >/dev/null 2>&1 || true
+  elif has_openrc; then
+    rc-service sb-argo-router stop >/dev/null 2>&1 || true
+    cat > /etc/init.d/sb-argo-router <<EOF
+#!/sbin/openrc-run
+name="sb-argo-router"
+command="/usr/bin/python3"
+command_args="$ARGO_ROUTER_SCRIPT $_RP $_VP $_TP $_VPATH $_TPATH"
+command_background=true
+pidfile="/run/sb-argo-router.pid"
+depend() { need net; }
+EOF
+    chmod +x /etc/init.d/sb-argo-router
+    rc-update add sb-argo-router default >/dev/null 2>&1 || true
+    rc-service sb-argo-router restart >/dev/null 2>&1 || true
+  fi
+  ok "Argo 单隧道分流守护已启动: 127.0.0.1:$_RP -> [VLESS:$_VP $_VPATH | Trojan:$_TP $_TPATH]"
+fi
+
 # 配置与启动 Cloudflare Argo 隧道 (cloudflared)
 if [[ "$ARGO_MODE" == "fixed" || "$ARGO_MODE" == "quick" ]]; then
   info "正在配置 Cloudflare Argo 隧道 (模式: ${ARGO_MODE}, 协议: ${ARGO_PROTOCOL})..."
@@ -2918,6 +3097,8 @@ SB_ARGO_TOKEN="${ARGO_TOKEN:-}"
 SB_ARGO_DOMAIN="${ARGO_DOMAIN:-}"
 SB_ARGO_PORT="${ARGO_PORT:-10086}"
 SB_ARGO_PATH="${ARGO_PATH:-/argo}"
+SB_ARGO_TROJAN_PATH="${ARGO_TROJAN_PATH:-/trojan}"
+SB_ARGO_0RTT="1"
 SB_ARGO_TRANSPORT="ws"
 EOF
 chmod 600 "$STATE_FILE"
