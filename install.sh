@@ -789,7 +789,7 @@ for i in "${!HOSTS[@]}"; do
     [[ "$LABEL" == "IPv6" ]] && PORT="${SB_HY2_P6}"
     HOP_PARAM=""
     [[ -n "${SB_HOP_RANGE:-}" ]] && HOP_PARAM="&ports=${SB_HOP_RANGE}&mport=${SB_HOP_RANGE}"
-    LINK="hysteria2://${SB_HY2_PASS}@${TLS_HOST}:${PORT}?sni=${SB_SNI_HOST}&alpn=h3${HOP_PARAM}${INSECURE_PARAM}#Hysteria2${SUFFIX}"
+    LINK="hysteria2://${SB_HY2_PASS}@${TLS_HOST}:${PORT}?sni=${SB_SNI_HOST}&alpn=h3&upmbps=${HY2_BW_UP}&downmbps=${HY2_BW_DOWN}${HOP_PARAM}${INSECURE_PARAM}#Hysteria2${SUFFIX}"
     MAIN_NODES_LIST+=("$LINK")
   fi
 
@@ -1080,7 +1080,7 @@ for i in "${!HOSTS[@]}"; do
       [[ "$LABEL" != "IPv6" ]] && TLS_HOST="${SB_SNI_HOST}"
       INSECURE_PARAM=""
     fi
-    LINK="hysteria2://${SB_HY2_PASS}@${TLS_HOST}:${PORT}?sni=${SB_SNI_HOST}&alpn=h3${HOP_PARAM}${INSECURE_PARAM}#Hysteria2${SUFFIX}"
+    LINK="hysteria2://${SB_HY2_PASS}@${TLS_HOST}:${PORT}?sni=${SB_SNI_HOST}&alpn=h3&upmbps=${HY2_BW_UP}&downmbps=${HY2_BW_DOWN}${HOP_PARAM}${INSECURE_PARAM}#Hysteria2${SUFFIX}"
     echo -e "${GREEN}${LINK}${PLAIN}"
   fi
 
@@ -1177,6 +1177,8 @@ YAML
     password: "${SB_HY2_PASS}"
     sni: "${SB_SNI_HOST}"
     alpn: [h3]
+    up-speed: ${HY2_BW_UP}
+    down-speed: ${HY2_BW_DOWN}
     skip-cert-verify: ${SKIP_CERT_YAML}
 $([[ -n "${SB_HOP_RANGE:-}" ]] && echo "    ports: \"${SB_HOP_RANGE}\"")
 YAML
@@ -2212,6 +2214,9 @@ echo -e "${YELLOW}[8/10] 生成 Sing-box 核心极速配置文件 (config.json).
 # 凭据复用或生成
 UUID=""; TUIC_UUID=""
 HY2_PASS=""; TUIC_PASS=""; ANYTLS_PASS=""; SNELL_PSK=""
+# Hysteria2 Brutal 带宽上限(Mbps): 服务端按此主动打满; 可用环境变量 SB_HY2_BW_UP/DOWN 覆盖
+HY2_BW_UP="${SB_HY2_BW_UP:-1000}"
+HY2_BW_DOWN="${SB_HY2_BW_DOWN:-1000}"
 R_PRI=""; R_PUB=""; SHORT_ID=""
 
 if [[ -f "$STATE_FILE" ]]; then
@@ -2323,7 +2328,7 @@ fi
 
 if [[ "$ENABLE_HY2" -eq 1 ]]; then
   INBOUNDS_JSON="$(echo "$INBOUNDS_JSON" | jq --arg pwd "$HY2_PASS" --arg cert "$CERT_PATH" --arg key "$KEY_PATH" \
-    --arg masq "https://${SNI_HOST}" --argjson p4 "$P_HY2_V4" --argjson p6 "$P_HY2_V6" --arg mode "$OUT_MODE" '
+    --arg masq "https://${SNI_HOST}" --argjson p4 "$P_HY2_V4" --argjson p6 "$P_HY2_V6" --arg mode "$OUT_MODE" --arg bwup "$HY2_BW_UP" --arg bwdown "$HY2_BW_DOWN" '
     if $mode == "both" then
       . + [
         {
@@ -2332,7 +2337,7 @@ if [[ "$ENABLE_HY2" -eq 1 ]]; then
           "listen": "0.0.0.0",
           "listen_port": $p4,
           "users": [{ "password": $pwd }],
-          "ignore_client_bandwidth": false,
+          "ignore_client_bandwidth": false, "bandwidth": { "up": $bwup, "down": $bwdown },
           "masquerade": $masq,
           "tls": { "enabled": true, "alpn": ["h3"], "certificate_path": $cert, "key_path": $key }
         },
@@ -2342,7 +2347,7 @@ if [[ "$ENABLE_HY2" -eq 1 ]]; then
           "listen": "::",
           "listen_port": $p6,
           "users": [{ "password": $pwd }],
-          "ignore_client_bandwidth": false,
+          "ignore_client_bandwidth": false, "bandwidth": { "up": $bwup, "down": $bwdown },
           "masquerade": $masq,
           "tls": { "enabled": true, "alpn": ["h3"], "certificate_path": $cert, "key_path": $key }
         }
@@ -2355,7 +2360,7 @@ if [[ "$ENABLE_HY2" -eq 1 ]]; then
           "listen": (if $mode == "ipv6" then "::" else "0.0.0.0" end),
           "listen_port": $p4,
           "users": [{ "password": $pwd }],
-          "ignore_client_bandwidth": false,
+          "ignore_client_bandwidth": false, "bandwidth": { "up": $bwup, "down": $bwdown },
           "masquerade": $masq,
           "tls": { "enabled": true, "alpn": ["h3"], "certificate_path": $cert, "key_path": $key }
         }
