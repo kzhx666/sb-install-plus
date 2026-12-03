@@ -735,6 +735,10 @@ fi
 # shellcheck disable=SC1090
 source "$STATE"
 
+# Hysteria2 Brutal带宽(旧state无此变量,给默认1000)
+HY2_BW_UP="${SB_HY2_BW_UP:-1000}"
+HY2_BW_DOWN="${SB_HY2_BW_DOWN:-1000}"
+
 HOSTS=(); LABELS=()
 case "${SB_OUT_MODE:-ipv4}" in
   both)
@@ -3065,6 +3069,8 @@ SB_IPV6="${IPV6}"
 SB_UUID="${UUID}"
 SB_TUIC_UUID="${TUIC_UUID}"
 SB_HY2_PASS="${HY2_PASS}"
+SB_HY2_BW_UP="${HY2_BW_UP}"
+SB_HY2_BW_DOWN="${HY2_BW_DOWN}"
 SB_TUIC_PASS="${TUIC_PASS}"
 SB_ANYTLS_PASS="${ANYTLS_PASS}"
 SB_SNELL_PSK="${SNELL_PSK}"
