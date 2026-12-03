@@ -1939,8 +1939,11 @@ EOF
     # acme.sh install-cert失败时旧自签证书还在,会导致误判成功但客户端证书校验失败
     _CERT_OK=0
     if [[ -s "$CERT_PATH" ]] && openssl x509 -in "$CERT_PATH" -noout >/dev/null 2>&1; then
-      # 检查SAN或CN是否包含域名
-      if openssl x509 -in "$CERT_PATH" -noout -text 2>/dev/null | grep -q "$DOMAIN"; then
+      # 必须含申请的域名,且issuer不是自己(排除自签误判)
+      _ISSUER="$(openssl x509 -in "$CERT_PATH" -noout -issuer 2>/dev/null)"
+      _SUBJ="$(openssl x509 -in "$CERT_PATH" -noout -subject 2>/dev/null)"
+      if openssl x509 -in "$CERT_PATH" -noout -text 2>/dev/null | grep -q "$DOMAIN" \
+         && [[ "$_ISSUER" != "$_SUBJ" ]]; then
         _CERT_OK=1
       fi
     fi
