@@ -792,7 +792,7 @@ for i in "${!HOSTS[@]}"; do
     PORT="${SB_HY2_P4}"
     [[ "$LABEL" == "IPv6" ]] && PORT="${SB_HY2_P6}"
     HOP_PARAM=""
-    [[ -n "${SB_HOP_RANGE:-}" ]] && HOP_PARAM="&ports=${SB_HOP_RANGE}&mport=${SB_HOP_RANGE}"
+    # hy2服务端只监听单端口,禁用假端口跳跃参数
     LINK="hysteria2://${SB_HY2_PASS}@${TLS_HOST}:${PORT}?sni=${SB_SNI_HOST}&alpn=h3&upmbps=${HY2_BW_UP}&downmbps=${HY2_BW_DOWN}${HOP_PARAM}${INSECURE_PARAM}#Hysteria2${SUFFIX}"
     MAIN_NODES_LIST+=("$LINK")
   fi
@@ -1077,7 +1077,7 @@ for i in "${!HOSTS[@]}"; do
     PORT="${SB_HY2_P4}"
     [[ "$LABEL" == "IPv6" ]] && PORT="${SB_HY2_P6}"
     HOP_PARAM=""
-    [[ -n "${SB_HOP_RANGE:-}" ]] && HOP_PARAM="&ports=${SB_HOP_RANGE}&mport=${SB_HOP_RANGE}"
+    # hy2服务端只监听单端口,禁用假端口跳跃参数
     TLS_HOST="$UHOST"
     INSECURE_PARAM="&insecure=1&allowInsecure=1&allow_insecure=1&skip-cert-verify=1"
     if [[ "${SB_CERT_INSECURE:-1}" == "0" && -n "${SB_SNI_HOST:-}" ]]; then
