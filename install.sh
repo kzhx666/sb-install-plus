@@ -131,6 +131,79 @@ service_stop(){
   fi
 }
 
+install_service_guard(){
+  # 服务守护：sing-box / cloudflared / sb-argo-router 进程不在就拉起
+  # 说明：cloudflared 在边缘注销全部连接后会以 exit 0 自行退出，
+  #       Restart=on-failure 不会重启它，必须靠 Restart=always + 本守护兜底。
+  if has_systemd; then
+    cat > /usr/local/bin/sb-guard.sh <<'SBGUARD'
+#!/bin/bash
+LOG=/var/log/sb-guard.log
+if [ -f "$LOG" ] && [ "$(stat -c%s "$LOG" 2>/dev/null || echo 0)" -gt 1048576 ]; then
+  truncate -s 0 "$LOG"
+fi
+for svc in sing-box cloudflared sb-argo-router; do
+  if [ ! -f "/etc/systemd/system/$svc.service" ]; then
+    continue
+  fi
+  if ! systemctl is-active --quiet "$svc"; then
+    systemctl restart "$svc" >/dev/null 2>&1
+    echo "$(date '+%F %T') $svc 不在，已拉起" >> "$LOG"
+  fi
+done
+exit 0
+SBGUARD
+    chmod +x /usr/local/bin/sb-guard.sh
+    cat > /etc/systemd/system/sb-guard.service <<'SBGUARDSVC'
+[Unit]
+Description=Sing-box / cloudflared service guard
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/sb-guard.sh
+SBGUARDSVC
+    cat > /etc/systemd/system/sb-guard.timer <<'SBGUARDTMR'
+[Unit]
+Description=Run sb-guard every 2 minutes
+
+[Timer]
+OnBootSec=90
+OnUnitActiveSec=120
+AccuracySec=10
+Unit=sb-guard.service
+
+[Install]
+WantedBy=timers.target
+SBGUARDTMR
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl enable sb-guard.timer >/dev/null 2>&1 || true
+    systemctl start sb-guard.timer >/dev/null 2>&1 || true
+  elif has_openrc; then
+    # Alpine/OpenRC：没有 systemd，用 cron 每 2 分钟兜底
+    cat > /usr/local/bin/sb-guard.sh <<'SBGUARDOA'
+#!/bin/sh
+LOG=/var/log/sb-guard.log
+for svc in sing-box cloudflared; do
+  if [ -f "/etc/init.d/$svc" ]; then
+    if ! rc-service "$svc" status >/dev/null 2>&1; then
+      rc-service "$svc" start >/dev/null 2>&1
+      echo "$(date '+%F %T') $svc 不在，已拉起" >> "$LOG"
+    fi
+  fi
+done
+exit 0
+SBGUARDOA
+    chmod +x /usr/local/bin/sb-guard.sh
+    if command -v crontab >/dev/null 2>&1; then
+      (crontab -l 2>/dev/null | grep -v 'sb-guard.sh'; echo "*/2 * * * * /usr/local/bin/sb-guard.sh >/dev/null 2>&1") | crontab - 2>/dev/null || true
+    fi
+    if [ -f /etc/crontabs/root ]; then
+      grep -q 'sb-guard.sh' /etc/crontabs/root 2>/dev/null || echo "*/2 * * * * /usr/local/bin/sb-guard.sh >/dev/null 2>&1" >> /etc/crontabs/root
+    fi
+  fi
+}
+
 service_enable_restart(){
   if has_systemd; then
     systemctl daemon-reload >/dev/null 2>&1 || true
@@ -3038,7 +3111,7 @@ TimeoutStartSec=15
 ExecStartPre=/bin/sh -c ': > ${ARGO_LOG_FILE}'
 ExecStart=/usr/local/bin/cloudflared ${CF_EXEC_ARGS}
 ExecStartPost=-${ARGO_WATCH_SCRIPT} --bg
-Restart=on-failure
+Restart=always
 RestartSec=5s
 KillMode=mixed
 
@@ -3247,6 +3320,8 @@ EOF
 fi
 
 service_enable_restart
+
+install_service_guard
 
 # 生成 /usr/local/bin/sb 查看命令
 generate_shortcut_script
