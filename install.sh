@@ -132,28 +132,61 @@ service_stop(){
 }
 
 install_service_guard(){
-  # 服务守护：sing-box / cloudflared / sb-argo-router 进程不在就拉起
-  # 说明：cloudflared 在边缘注销全部连接后会以 exit 0 自行退出，
-  #       Restart=on-failure 不会重启它，必须靠 Restart=always + 本守护兜底。
-  if has_systemd; then
-    cat > /usr/local/bin/sb-guard.sh <<'SBGUARD'
-#!/bin/bash
+  # 服务守护：sing-box / cloudflared / sb-argo-router 不在就拉起；并清理 cloudflared 重复/孤儿进程
+  # 背景：cloudflared 在边缘注销全部连接后会以 exit 0 自行退出（Restart=on-failure 不会重启）；
+  #       升级二进制后旧进程可能变成 (deleted) 孤儿继续占用隧道连接，面板/控制台看到的仍是旧版本。
+  cat > /usr/local/bin/sb-guard.sh <<'SBGUARD'
+#!/bin/sh
 LOG=/var/log/sb-guard.log
 if [ -f "$LOG" ] && [ "$(stat -c%s "$LOG" 2>/dev/null || echo 0)" -gt 1048576 ]; then
   truncate -s 0 "$LOG"
 fi
-for svc in sing-box cloudflared sb-argo-router; do
-  if [ ! -f "/etc/systemd/system/$svc.service" ]; then
-    continue
+note(){ echo "$(date '+%F %T') $1" >> "$LOG"; }
+
+# 1) 存活检查
+if command -v systemctl >/dev/null 2>&1; then
+  for svc in sing-box cloudflared sb-argo-router; do
+    [ -f "/etc/systemd/system/$svc.service" ] || continue
+    if ! systemctl is-active --quiet "$svc"; then
+      systemctl restart "$svc" >/dev/null 2>&1
+      note "$svc 不在，已拉起"
+    fi
+  done
+else
+  for svc in sing-box cloudflared; do
+    [ -f "/etc/init.d/$svc" ] || continue
+    if ! rc-service "$svc" status >/dev/null 2>&1; then
+      rc-service "$svc" start >/dev/null 2>&1
+      note "$svc 不在，已拉起"
+    fi
+  done
+fi
+
+# 2) cloudflared 去重：只保留服务管理器跟踪的进程
+KEEP=""
+if command -v systemctl >/dev/null 2>&1; then
+  KEEP=$(systemctl show -p MainPID --value cloudflared 2>/dev/null)
+fi
+if [ -z "$KEEP" ] || [ "$KEEP" = "0" ]; then
+  if [ -f /run/cloudflared.pid ]; then
+    KEEP=$(cat /run/cloudflared.pid 2>/dev/null)
   fi
-  if ! systemctl is-active --quiet "$svc"; then
-    systemctl restart "$svc" >/dev/null 2>&1
-    echo "$(date '+%F %T') $svc 不在，已拉起" >> "$LOG"
-  fi
-done
+fi
+if [ -n "$KEEP" ] && [ "$KEEP" != "0" ]; then
+  for p in $(pgrep -x cloudflared 2>/dev/null); do
+    if [ "$p" = "$KEEP" ]; then
+      continue
+    fi
+    exe=$(readlink /proc/$p/exe 2>/dev/null)
+    kill "$p" 2>/dev/null
+    note "cloudflared 重复进程 $p ($exe) 已清理"
+  done
+fi
 exit 0
 SBGUARD
-    chmod +x /usr/local/bin/sb-guard.sh
+  chmod +x /usr/local/bin/sb-guard.sh
+
+  if has_systemd; then
     cat > /etc/systemd/system/sb-guard.service <<'SBGUARDSVC'
 [Unit]
 Description=Sing-box / cloudflared service guard
@@ -180,26 +213,11 @@ SBGUARDTMR
     systemctl enable sb-guard.timer >/dev/null 2>&1 || true
     systemctl start sb-guard.timer >/dev/null 2>&1 || true
   elif has_openrc; then
-    # Alpine/OpenRC：没有 systemd，用 cron 每 2 分钟兜底
-    cat > /usr/local/bin/sb-guard.sh <<'SBGUARDOA'
-#!/bin/sh
-LOG=/var/log/sb-guard.log
-for svc in sing-box cloudflared; do
-  if [ -f "/etc/init.d/$svc" ]; then
-    if ! rc-service "$svc" status >/dev/null 2>&1; then
-      rc-service "$svc" start >/dev/null 2>&1
-      echo "$(date '+%F %T') $svc 不在，已拉起" >> "$LOG"
-    fi
-  fi
-done
-exit 0
-SBGUARDOA
-    chmod +x /usr/local/bin/sb-guard.sh
-    if command -v crontab >/dev/null 2>&1; then
-      (crontab -l 2>/dev/null | grep -v 'sb-guard.sh'; echo "*/2 * * * * /usr/local/bin/sb-guard.sh >/dev/null 2>&1") | crontab - 2>/dev/null || true
-    fi
     if [ -f /etc/crontabs/root ]; then
       grep -q 'sb-guard.sh' /etc/crontabs/root 2>/dev/null || echo "*/2 * * * * /usr/local/bin/sb-guard.sh >/dev/null 2>&1" >> /etc/crontabs/root
+    fi
+    if command -v crontab >/dev/null 2>&1; then
+      (crontab -l 2>/dev/null | grep -v 'sb-guard.sh'; echo "*/2 * * * * /usr/local/bin/sb-guard.sh >/dev/null 2>&1") | crontab - 2>/dev/null || true
     fi
   fi
 }
