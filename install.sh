@@ -1993,20 +1993,29 @@ EOF
   else
     # ACME 模式
     info "准备通过 acme.sh 签发证书 (验证方式: ${ACME_MODE})..."
-    if [[ ! -f ~/.acme.sh/acme.sh ]]; then
-      curl -s --connect-timeout 8 -m 30 https://get.acme.sh | sh -s email=admin@"${DOMAIN}" >/dev/null 2>&1 || true
+    mkdir -p ~/.acme.sh/dnsapi 2>/dev/null || true
+    if [[ ! -s ~/.acme.sh/acme.sh ]]; then
+      curl -s --connect-timeout 8 -m 30 https://get.acme.sh | sh -s email=admin@${DOMAIN} >/dev/null 2>&1 || true
     fi
-    if [[ -f ~/.acme.sh/acme.sh ]]; then
+    # get.acme.sh 在部分机器上预检失败会留下不完整安装(缺 dnsapi/主程序)，直接下主程序兜底
+    if [[ ! -s ~/.acme.sh/acme.sh ]]; then
+      curl -fsSL -m 60 https://cdn.jsdelivr.net/gh/acmesh-official/acme.sh@master/acme.sh -o ~/.acme.sh/acme.sh >/dev/null 2>&1 && chmod +x ~/.acme.sh/acme.sh || true
+    fi
+    if [[ -s ~/.acme.sh/acme.sh ]]; then
       ~/.acme.sh/acme.sh --set-default-ca --server letsencrypt >/dev/null 2>&1 || true
+    fi
+    # DNS-01 必须要有 dns_cf 插件，缺了只会报 Cannot find DNS API hook 然后静默降级自签
+    if [[ ! -s ~/.acme.sh/dnsapi/dns_cf.sh ]]; then
+      curl -fsSL -m 40 https://cdn.jsdelivr.net/gh/acmesh-official/acme.sh@master/dnsapi/dns_cf.sh -o ~/.acme.sh/dnsapi/dns_cf.sh >/dev/null 2>&1 || true
     fi
 
     if [[ "${ACME_MODE:-}" == "dns" ]]; then
       export CF_Token="${CF_TOKEN}"
       info "正在通过 Cloudflare DNS-01 API 验证并签发证书..."
       if command -v timeout >/dev/null 2>&1; then
-        timeout 60 ~/.acme.sh/acme.sh --issue --dns dns_cf --dnssleep 15 -d "$DOMAIN" --keylength ec-256 --force >/dev/null 2>&1 || true
+        timeout 60 ~/.acme.sh/acme.sh --issue --dns dns_cf --dnssleep 15 -d "$DOMAIN" --keylength ec-256 --server letsencrypt --force >/dev/null 2>&1 || true
       else
-        ~/.acme.sh/acme.sh --issue --dns dns_cf --dnssleep 15 -d "$DOMAIN" --keylength ec-256 --force >/dev/null 2>&1 || true
+        ~/.acme.sh/acme.sh --issue --dns dns_cf --dnssleep 15 -d "$DOMAIN" --keylength ec-256 --server letsencrypt --force >/dev/null 2>&1 || true
       fi
     else
       info "正在通过 Standalone HTTP-01 独立验证签发证书..."
@@ -2015,9 +2024,9 @@ EOF
       command -v ufw >/dev/null 2>&1 && ufw allow 80/tcp >/dev/null 2>&1 || true
       command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --add-port=80/tcp >/dev/null 2>&1 || true
       if command -v timeout >/dev/null 2>&1; then
-        timeout 45 ~/.acme.sh/acme.sh --issue -d "$DOMAIN" --standalone --keylength ec-256 --force >/dev/null 2>&1 || true
+        timeout 45 ~/.acme.sh/acme.sh --issue -d "$DOMAIN" --standalone --keylength ec-256 --server letsencrypt --force >/dev/null 2>&1 || true
       else
-        ~/.acme.sh/acme.sh --issue -d "$DOMAIN" --standalone --keylength ec-256 --force >/dev/null 2>&1 || true
+        ~/.acme.sh/acme.sh --issue -d "$DOMAIN" --standalone --keylength ec-256 --server letsencrypt --force >/dev/null 2>&1 || true
       fi
     fi
 
